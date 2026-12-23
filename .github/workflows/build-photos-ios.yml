@@ -18,12 +18,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache Unity Library
-        uses: actions/cache@v4
-        with:
-          path: Library
-          key: Library-iOS-Photos-${{ hashFiles('Packages/manifest.json', 'ProjectSettings/ProjectVersion.txt') }}
-          restore-keys: Library-iOS-Photos-
+      # No Unity Library cache: restoring the large cache exhausted the runner's connection and
+      # the job was failed at that step. A cold Unity import is slower but deterministic.
 
       # Installs the editor and iOS module for the version in ProjectVersion.txt.
       - name: Install Unity
