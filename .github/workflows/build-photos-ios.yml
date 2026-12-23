@@ -11,9 +11,9 @@ on:
 
 jobs:
   build:
-    # macOS 15 x64: the arm64 macos-15 pool was capacity-constrained and cancelled the job in
-    # queue. The Intel image has the same Xcode 16 toolchain and Unity supports it.
-    runs-on: macos-15-intel
+    # macOS 26 x64 (Xcode 26 is within Unity 6.6's "Xcode 16 or later" requirement). The older
+    # macos-15-intel and arm64 macos-15 pools repeatedly cancelled jobs before assigning a runner.
+    runs-on: macos-26-intel
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
