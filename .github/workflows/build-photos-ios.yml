@@ -11,9 +11,10 @@ on:
 
 jobs:
   build:
-    # macOS 26 x64 (Xcode 26 is within Unity 6.6's "Xcode 16 or later" requirement). The older
-    # macos-15-intel and arm64 macos-15 pools repeatedly cancelled jobs before assigning a runner.
-    runs-on: macos-26-intel
+    # macOS 15 x64 is the configuration that already produced a successful Photos build here.
+    # macos-26-intel acquired a runner immediately but its Unity export stalled for over two hours
+    # and hit the job's absolute 2h30m limit.
+    runs-on: macos-15-intel
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
@@ -72,6 +73,9 @@ jobs:
           fi
 
       - name: Unity export to Xcode project
+        # A successful cold export took 27 minutes. If this passes 75 minutes the step fails and
+        # the unity-log upload can still capture where Unity stalled.
+        timeout-minutes: 75
         env:
           CARDBOARDXR_BUNDLE_ID: com.example.cardboardxr
           CARDBOARDXR_VERSION: 0.3.0
