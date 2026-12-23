@@ -53,6 +53,11 @@ namespace CardboardXR.UI
             ["front_hand"] = 0xe769,
             ["apps"] = 0xe5c3,
             ["bolt"] = 0xea0b,
+            ["photo"] = 0xe410,
+            ["photo_album"] = 0xe411,
+            ["folder_open"] = 0xe2c8,
+            ["add_photo_alternate"] = 0xe43e,
+            ["arrow_back"] = 0xe5c4,
         };
 
         // The icon's character, for a TMP text set in the icon font; empty for an unknown name.

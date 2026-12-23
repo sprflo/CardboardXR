@@ -1,0 +1,131 @@
+# Builds the Photos fork's unsigned IPA on a macOS runner. It installs the Unity version from
+# ProjectSettings/ProjectVersion.txt (6000.6.8f1) with the iOS module using Unity's CLI, activates
+# a Unity Personal license with the account in the UNITY_EMAIL and UNITY_PASSWORD secrets, exports
+# the Xcode project and builds the app without signing. Sideloadly signs it for the phone.
+#
+# Run it from Actions > Build Photos iOS > Run workflow.
+name: Build Photos iOS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Unity Library
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-iOS-Photos-${{ hashFiles('Packages/manifest.json', 'ProjectSettings/ProjectVersion.txt') }}
+          restore-keys: Library-iOS-Photos-
+
+      # Installs the editor and iOS module for the version in ProjectVersion.txt.
+      - name: Install Unity
+        run: |
+          curl -fsSL https://public-cdn.cloud.unity3d.com/hub/prod/cli/install.sh | UNITY_CLI_CHANNEL=beta bash
+          for d in "$HOME/.local/bin" "$HOME/.unity/bin" "$HOME/.unity-cli/bin" /usr/local/bin; do
+            export PATH="$d:$PATH"
+            echo "$d" >> "$GITHUB_PATH"
+          done
+          unity --version
+          VERSION=$(grep 'm_EditorVersion:' ProjectSettings/ProjectVersion.txt | awk '{print $2}')
+          CHANGESET=$(grep -o '([a-f0-9]*)' ProjectSettings/ProjectVersion.txt | tr -d '()')
+          echo "Unity $VERSION ($CHANGESET)"
+          unity install "$VERSION" -c "$CHANGESET" -m ios
+          INSTALL_PATH=$(unity install-path 2>/dev/null | grep -o '/[^ "]*' | head -1 || true)
+          echo "Install path: $INSTALL_PATH"
+          EDITOR=""
+          for base in "$INSTALL_PATH" /Applications "$HOME/Applications" "$HOME/Unity" "$HOME/.unity" "$HOME/Library"; do
+            [ -n "$base" ] && [ -d "$base" ] || continue
+            EDITOR=$(find "$base" -maxdepth 7 -path '*Unity.app/Contents/MacOS/Unity' 2>/dev/null | head -1)
+            [ -n "$EDITOR" ] && break
+          done
+          if [ -z "$EDITOR" ]; then
+            echo "Unity editor not found, listing diagnostics:"
+            unity editors -i || true
+            find / -maxdepth 8 -name 'Unity.app' -not -path '/System/*' 2>/dev/null | head -5
+            exit 1
+          fi
+          echo "Editor: $EDITOR"
+          echo "UNITY_EDITOR_PATH=$EDITOR" >> "$GITHUB_ENV"
+
+      # Personal license activation through the licensing client that ships with the editor.
+      - name: Activate Unity license
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          LC="$(dirname "$UNITY_EDITOR_PATH")/../Helpers/UnityLicensingClient.app/Contents/MacOS/Unity.Licensing.Client"
+          test -x "$LC" || { echo "Licensing client not found: $LC"; exit 1; }
+          "$LC" --activate-all --include-personal --username "$UNITY_EMAIL" --password "$UNITY_PASSWORD" &
+          PID=$!
+          for i in $(seq 1 60); do kill -0 $PID 2>/dev/null || break; sleep 5; done
+          if kill -0 $PID 2>/dev/null; then echo "Activation still running after 5 minutes, stopping it."; kill $PID; fi
+          wait $PID || true
+          echo "---- Entitlements after activation:"
+          "$LC" --showEntitlements | tee entitlements.txt
+          if grep -qi "no licenses were found" entitlements.txt; then
+            echo "Unity did not grant a license."
+            exit 1
+          fi
+
+      - name: Unity export to Xcode project
+        env:
+          CARDBOARDXR_BUNDLE_ID: com.example.cardboardxr
+          CARDBOARDXR_VERSION: 0.2.0
+        run: |
+          "$UNITY_EDITOR_PATH" -batchmode -quit -nographics \
+            -projectPath "$GITHUB_WORKSPACE" -buildTarget iOS \
+            -executeMethod ProjectBootstrap.StereoBuilder.BuildIos \
+            -logFile unity.log || { tail -n 120 unity.log; exit 1; }
+          grep -q "Build Succeeded" unity.log || { tail -n 120 unity.log; exit 1; }
+
+      # Fails loudly if the photo permissions or PhotoKit frameworks did not make it into the
+      # generated Xcode project. The native plugin being compiled is implied by the link succeeding.
+      - name: Check Photos integration
+        run: |
+          set -e
+          test -f Assets/_Project/Demos/Photos/Photos.unity
+          grep -q "photos" Assets/_Project/Demos/DemoCatalog.asset
+          /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryUsageDescription" Builds/iOS/Info.plist
+          count=$(grep -c "libUnityARKit" Builds/iOS/Unity-iPhone.xcodeproj/project.pbxproj || true)
+          echo "libUnityARKit references: $count"
+          test "$count" -gt 0
+          for framework in Photos.framework PhotosUI.framework UniformTypeIdentifiers.framework ImageIO.framework; do
+            count=$(grep -c "$framework" Builds/iOS/Unity-iPhone.xcodeproj/project.pbxproj || true)
+            echo "$framework references: $count"
+            test "$count" -gt 0
+          done
+
+      - name: Xcode build without signing
+        run: |
+          xcodebuild -project Builds/iOS/Unity-iPhone.xcodeproj \
+            -scheme Unity-iPhone -configuration Release -sdk iphoneos \
+            -derivedDataPath build/derived \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tail -n 60
+
+      - name: Make .ipa
+        run: |
+          mkdir -p ipa/Payload
+          cp -R build/derived/Build/Products/Release-iphoneos/*.app ipa/Payload/
+          cd ipa && zip -qry ../CardboardXR-Photos.ipa Payload
+          ls -lh ../CardboardXR-Photos.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: CardboardXR-Photos-ipa
+          path: CardboardXR-Photos.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: unity-log
+          path: unity.log
+          if-no-files-found: ignore
