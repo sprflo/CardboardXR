@@ -46,6 +46,27 @@ namespace CardboardXR.Demos.Photos
         static extern int CardboardXRPhotos_Refresh();
 
         [DllImport("__Internal")]
+        static extern int CardboardXRPhotos_RefreshAlbums();
+
+        [DllImport("__Internal")]
+        static extern IntPtr CardboardXRPhotos_AlbumIdentifierAt(int index);
+
+        [DllImport("__Internal")]
+        static extern IntPtr CardboardXRPhotos_AlbumTitleAt(int index);
+
+        [DllImport("__Internal")]
+        static extern int CardboardXRPhotos_AlbumPhotoCountAt(int index);
+
+        [DllImport("__Internal")]
+        static extern int CardboardXRPhotos_AlbumIsHiddenAt(int index);
+
+        [DllImport("__Internal")]
+        static extern int CardboardXRPhotos_AlbumIsSmartAt(int index);
+
+        [DllImport("__Internal")]
+        static extern int CardboardXRPhotos_SelectAlbum(string identifier);
+
+        [DllImport("__Internal")]
         static extern int CardboardXRPhotos_AssetCount();
 
         [DllImport("__Internal")]
@@ -89,6 +110,79 @@ namespace CardboardXR.Demos.Photos
         {
 #if UNITY_IOS && !UNITY_EDITOR
             return CardboardXRPhotos_Refresh();
+#else
+            return 0;
+#endif
+        }
+
+        // Re-read the album list: the hidden smart album, the other smart albums with pictures,
+        // and the user/synced/shared albums with pictures. Returns how many albums are listed.
+        public static int RefreshAlbums()
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return CardboardXRPhotos_RefreshAlbums();
+#else
+            return 0;
+#endif
+        }
+
+        public static int AlbumPhotoCountAt(int index)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return CardboardXRPhotos_AlbumPhotoCountAt(index);
+#else
+            return 0;
+#endif
+        }
+
+        public static bool AlbumIsHiddenAt(int index)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return CardboardXRPhotos_AlbumIsHiddenAt(index) != 0;
+#else
+            return false;
+#endif
+        }
+
+        public static bool AlbumIsSmartAt(int index)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return CardboardXRPhotos_AlbumIsSmartAt(index) != 0;
+#else
+            return false;
+#endif
+        }
+
+        public static string AlbumIdentifierAt(int index)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            var pointer = CardboardXRPhotos_AlbumIdentifierAt(index);
+            if (pointer == IntPtr.Zero)
+                return "";
+            return Marshal.PtrToStringAnsi(pointer) ?? "";
+#else
+            return "";
+#endif
+        }
+
+        public static string AlbumTitleAt(int index)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            var pointer = CardboardXRPhotos_AlbumTitleAt(index);
+            if (pointer == IntPtr.Zero)
+                return "";
+            return Marshal.PtrToStringAnsi(pointer) ?? "";
+#else
+            return "";
+#endif
+        }
+
+        // Set the photo list (the AssetCount/AssetIdentifier functions) to one album's pictures.
+        // The Hidden album is requested with includeHiddenAssets by the native code.
+        public static int SelectAlbum(string identifier)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            return CardboardXRPhotos_SelectAlbum(identifier ?? "");
 #else
             return 0;
 #endif

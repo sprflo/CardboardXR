@@ -13,21 +13,31 @@ namespace CardboardXR.Demos.Photos
     // The wall is placed once in front of the user and stays in the room, so walking closer (6DoF)
     // is how you look at a picture. The gaze picks a tile or a control and a pinch clicks it; because
     // the wall is 6DoF, that pinch comes from hand tracking (DemoRequirements.Hands), while a screen
-    // tap works as it does everywhere else. The Album tab browses every image PhotoKit returns, a page
-    // of thumbnails at a time, and opening one asks PhotoKit for a larger copy. The Files tab shows
-    // pictures imported from the Files app through a document picker; those live in
-    // Application.persistentDataPath/Photos, which is the app's Documents/Photos folder. Logs [Photos].
+    // tap works as it does everywhere else. The Library tab browses every visible image PhotoKit
+    // returns, the Albums tab browses the Hidden smart album and the other smart and user albums,
+    // and Files shows pictures imported from the Files app through a document picker; those live in
+    // Application.persistentDataPath/Photos, which is the app's Documents/Photos folder. Opening a
+    // picture asks PhotoKit for a larger copy.
+    //
+    // The Hidden album is an iOS privacy boundary: while the Photos "Use Face ID" lock is on (the
+    // default) PhotoKit returns no hidden assets, even with includeHiddenAssets. The wall still
+    // lists Hidden and tells the user how to unlock it. Logs [Photos].
     public class PhotosDemo : Demo
     {
-        const int k_AlbumSource = 0;
-        const int k_FilesSource = 1;
+        const int k_PhotosSource = 0;
+        const int k_AlbumsSource = 1;
+        const int k_FilesSource = 2;
         const int k_PageSize = PhotosRules.k_PageSize;
+        const int k_AlbumPageSize = PhotosRules.k_AlbumPageSize;
         const int k_Columns = 4;
         const int k_Rows = 3;
         const float k_TileWidth = 180f;
         const float k_TileHeight = 128f;
         const float k_TileGap = 12f;
         const float k_GridCenterY = -20f;
+        const float k_AlbumCenterY = -20f;
+        const float k_AlbumRowHeight = 64f;
+        const float k_AlbumRowGap = 8f;
         const float k_PanelDistance = 1.9f;
         const float k_PanelPitch = -3f;
         const int k_ThumbnailPixels = PhotosRules.k_ThumbnailPixels;
@@ -37,6 +47,15 @@ namespace CardboardXR.Demos.Photos
         static readonly Vector2 k_FullStageSize = new Vector2(760f, 540f);
         static readonly Vector2 k_FullImageArea = new Vector2(740f, 512f);
 
+        class AlbumEntry
+        {
+            public string Id;
+            public string Title;
+            public int Count;
+            public bool Hidden;
+            public bool Smart;
+        }
+
         class Tile
         {
             public RectTransform Root;
@@ -44,23 +63,39 @@ namespace CardboardXR.Demos.Photos
             public TMP_Text Placeholder;
         }
 
+        class AlbumRow
+        {
+            public M3Button Item;
+            public TMP_Text Supporting;
+            public TMP_Text Icon;
+        }
+
         CoreServices m_Core;
         PhotosBridge m_Bridge;
         RectTransform m_Panel;
         RectTransform m_Header;
         RectTransform m_GridPage;
+        RectTransform m_AlbumsPage;
         RectTransform m_PermissionGroup;
         RectTransform m_FullPage;
+        TMP_Text m_Title;
         TMP_Text m_Status;
         M3Button m_RefreshButton;
+        M3Button m_BackToAlbums;
         M3Button[] m_Tabs;
         Tile[] m_Tiles;
+        AlbumRow[] m_AlbumRows;
         TMP_Text m_EmptyMessage;
+        TMP_Text m_AlbumEmptyMessage;
         M3Button m_PreviousPage;
         M3Button m_NextPage;
         M3Button m_ImportButton;
         M3Button m_ManageButton;
+        M3Button m_AlbumPreviousPage;
+        M3Button m_AlbumNextPage;
+        M3Button m_AlbumManageButton;
         TMP_Text m_PageLabel;
+        TMP_Text m_AlbumPageLabel;
         TMP_Text m_PermissionMessage;
         M3Button m_OpenSettingsButton;
         M3Button m_TryAgainButton;
@@ -75,19 +110,30 @@ namespace CardboardXR.Demos.Photos
         readonly string[] m_PageIds = new string[k_PageSize];
         readonly Dictionary<string, Texture2D> m_ThumbTextures = new Dictionary<string, Texture2D>();
         readonly List<string> m_FileItems = new List<string>();
+        readonly List<AlbumEntry> m_AlbumItems = new List<AlbumEntry>();
         int m_Source;
         int m_Page;
+        int m_AlbumPage;
         int m_AlbumCount;
         int m_Auth = (int)PhotoAccess.NotDetermined;
         string m_FullId;
         int m_CurrentIndex = -1;
         bool m_FullOpen;
+        bool m_AlbumOpen;
+        string m_SelectedAlbumId;
+        string m_SelectedAlbumTitle;
+        bool m_SelectedAlbumHidden;
         bool m_Ready;
         int m_PageGeneration;
 
         string FilesFolder => Path.Combine(Application.persistentDataPath, PhotosRules.k_FilesFolderName);
         string BridgeName => m_Bridge != null ? m_Bridge.gameObject.name : "";
-        int ItemCount => m_Source == k_AlbumSource ? m_AlbumCount : m_FileItems.Count;
+        bool IsFilesMode => m_Source == k_FilesSource;
+        bool IsAlbumListMode => m_Source == k_AlbumsSource && !m_AlbumOpen;
+        bool IsNativePhotoMode => !IsFilesMode && !IsAlbumListMode;
+        bool CanReadPhotos => PhotosNative.IsAvailable &&
+                              (m_Auth == (int)PhotoAccess.Authorized || m_Auth == (int)PhotoAccess.Limited);
+        int PhotoCount => IsFilesMode ? m_FileItems.Count : m_AlbumCount;
 
         public override void OnDemoEnter(CoreServices core)
         {
@@ -101,11 +147,17 @@ namespace CardboardXR.Demos.Photos
             m_Bridge.ImageReady += OnImageReady;
             m_Bridge.FilesImported += OnFilesImported;
 
-            m_Source = k_AlbumSource;
+            m_Source = k_PhotosSource;
             m_Page = 0;
+            m_AlbumPage = 0;
             m_CurrentIndex = -1;
             m_FullOpen = false;
+            m_AlbumOpen = false;
             m_AlbumCount = 0;
+            m_SelectedAlbumId = "";
+            m_SelectedAlbumTitle = "";
+            m_SelectedAlbumHidden = false;
+            m_AlbumItems.Clear();
             m_FileItems.Clear();
             m_Auth = (int)PhotosNative.AuthorizationStatus();
             m_Ready = true;
@@ -121,8 +173,8 @@ namespace CardboardXR.Demos.Photos
                 return;
             }
 
-            if (m_Auth == (int)PhotoAccess.Authorized || m_Auth == (int)PhotoAccess.Limited)
-                RefreshAlbum();
+            if (CanReadPhotos)
+                RefreshAllPhotos();
             else
                 RequestPhotoAccess();
             Debug.Log($"[Photos] Ready, photo access {(PhotoAccess)m_Auth}");
@@ -139,16 +191,25 @@ namespace CardboardXR.Demos.Photos
             m_Panel = null;
             m_Header = null;
             m_GridPage = null;
+            m_AlbumsPage = null;
             m_PermissionGroup = null;
             m_FullPage = null;
             m_FullImage = null;
             m_FullStatus = null;
             m_Tiles = null;
+            m_AlbumRows = null;
+            m_Title = null;
+            m_BackToAlbums = null;
             m_PageLabel = null;
+            m_AlbumPageLabel = null;
             m_Status = null;
             m_EmptyMessage = null;
+            m_AlbumEmptyMessage = null;
             m_PermissionMessage = null;
             m_FullCounter = null;
+            m_AlbumItems.Clear();
+            m_AlbumOpen = false;
+            m_FullOpen = false;
             m_Core = null;
             Debug.Log("[Photos] Leaving");
         }
@@ -187,14 +248,18 @@ namespace CardboardXR.Demos.Photos
         {
             m_Panel = WorldUi.Panel("Photos Panel", m_Core.Boundary.transform, k_PanelSize, k_PanelDistance);
 
-            // The header stays up in the Album and Files pages, and while access is being asked for.
+            // The header stays up in the Library, Albums and Files pages, and while access is being asked for.
             m_Header = WorldUi.CreateGroup("Header", m_Panel);
-            M3.Text("Title", m_Header, "Photos", M3Theme.Type.TitleLarge, new Vector2(0f, 306f), new Vector2(400f, 32f));
+            m_Title = M3.Text("Title", m_Header, "Photos", M3Theme.Type.TitleLarge, new Vector2(0f, 306f),
+                new Vector2(400f, 32f));
+            m_BackToAlbums = M3.IconButton("Back to albums", m_Header, "arrow_back", M3Button.Variant.Text,
+                new Vector2(-366f, 306f), BackToAlbums);
             m_RefreshButton = M3.IconButton("Refresh", m_Header, "refresh", M3Button.Variant.Text, new Vector2(366f, 306f),
                 RefreshCurrent);
             m_Status = M3.Text("Status", m_Header, "", M3Theme.Type.BodyMedium, new Vector2(0f, 272f),
                 new Vector2(740f, 22f), M3Theme.OnSurfaceVariant);
-            m_Tabs = M3.Segments("Sources", m_Header, new[] { "Album", "Files" }, new Vector2(0f, 228f), 140f, OnSourcePicked);
+            m_Tabs = M3.Segments("Sources", m_Header, new[] { "Library", "Albums", "Files" }, new Vector2(0f, 228f),
+                140f, OnSourcePicked);
 
             m_GridPage = WorldUi.CreateGroup("Grid", m_Panel);
             m_EmptyMessage = M3.Text("Empty", m_GridPage, "", M3Theme.Type.BodyLarge, new Vector2(0f, -20f),
@@ -216,7 +281,24 @@ namespace CardboardXR.Demos.Photos
             m_ManageButton = M3.Button("Manage access", m_GridPage, "Manage access", M3Button.Variant.Outlined,
                 new Vector2(250f, -310f), ManageAccess, "photo_album", 220f);
 
-            // Shown in the grid's place when the Album can't be read: no permission, or not an iPhone.
+            // The Albums tab: a page of five rows; spotting an album opens its pictures in the grid.
+            m_AlbumsPage = WorldUi.CreateGroup("Albums", m_Panel);
+            m_AlbumEmptyMessage = M3.Text("Empty", m_AlbumsPage, "", M3Theme.Type.BodyLarge, new Vector2(0f, -20f),
+                new Vector2(700f, 300f), M3Theme.OnSurfaceVariant);
+            m_AlbumRows = new AlbumRow[k_AlbumPageSize];
+            for (var i = 0; i < k_AlbumPageSize; i++)
+                m_AlbumRows[i] = MakeAlbumRow(i);
+
+            m_AlbumPreviousPage = M3.IconButton("Previous albums", m_AlbumsPage, "chevron_left", M3Button.Variant.Tonal,
+                new Vector2(-210f, -310f), () => AlbumPage(-1));
+            m_AlbumPageLabel = M3.Text("Album page", m_AlbumsPage, "", M3Theme.Type.BodyMedium,
+                new Vector2(-130f, -310f), new Vector2(100f, 24f), M3Theme.OnSurfaceVariant);
+            m_AlbumNextPage = M3.IconButton("Next albums", m_AlbumsPage, "chevron_right", M3Button.Variant.Tonal,
+                new Vector2(-50f, -310f), () => AlbumPage(1));
+            m_AlbumManageButton = M3.Button("Album manage access", m_AlbumsPage, "Manage access",
+                M3Button.Variant.Outlined, new Vector2(250f, -310f), ManageAccess, "photo_album", 220f);
+
+            // Shown in the grid's/albums' place when the library can't be read: no permission, or not an iPhone.
             m_PermissionGroup = WorldUi.CreateGroup("Permission", m_Panel);
             m_PermissionMessage = M3.Text("Message", m_PermissionGroup, "", M3Theme.Type.BodyLarge, new Vector2(0f, -20f),
                 new Vector2(700f, 280f), M3Theme.OnSurfaceVariant);
@@ -302,6 +384,20 @@ namespace CardboardXR.Demos.Photos
             return new Vector2(x, y);
         }
 
+        AlbumRow MakeAlbumRow(int slot)
+        {
+            var (item, supporting) = M3.ListItem($"Album {slot + 1}", m_AlbumsPage, "photo_album",
+                AlbumRowPosition(slot), 700f, () => OnAlbumClicked(slot));
+            var icon = item.transform.Find("Icon")?.GetComponent<TMP_Text>();
+            return new AlbumRow { Item = item, Supporting = supporting, Icon = icon };
+        }
+
+        static Vector2 AlbumRowPosition(int slot)
+        {
+            var y = k_AlbumCenterY + ((k_AlbumPageSize - 1) * 0.5f - slot) * (k_AlbumRowHeight + k_AlbumRowGap);
+            return new Vector2(0f, y);
+        }
+
         void UpdateVisibility()
         {
             if (m_Panel == null)
@@ -311,6 +407,7 @@ namespace CardboardXR.Demos.Photos
             {
                 m_Header.gameObject.SetActive(false);
                 m_GridPage.gameObject.SetActive(false);
+                m_AlbumsPage.gameObject.SetActive(false);
                 m_PermissionGroup.gameObject.SetActive(false);
                 m_FullPage.gameObject.SetActive(true);
                 return;
@@ -322,6 +419,7 @@ namespace CardboardXR.Demos.Photos
             if (m_Source == k_FilesSource)
             {
                 m_GridPage.gameObject.SetActive(true);
+                m_AlbumsPage.gameObject.SetActive(false);
                 m_PermissionGroup.gameObject.SetActive(false);
                 return;
             }
@@ -329,18 +427,21 @@ namespace CardboardXR.Demos.Photos
             if (!PhotosNative.IsAvailable)
             {
                 m_GridPage.gameObject.SetActive(false);
+                m_AlbumsPage.gameObject.SetActive(false);
                 ShowPermission("The photo library needs an iPhone.\nPictures in the app's Photos folder still show under Files.", false, false);
                 return;
             }
 
-            if (m_Auth == (int)PhotoAccess.Authorized || m_Auth == (int)PhotoAccess.Limited)
+            if (CanReadPhotos)
             {
-                m_GridPage.gameObject.SetActive(true);
+                m_GridPage.gameObject.SetActive(!IsAlbumListMode);
+                m_AlbumsPage.gameObject.SetActive(IsAlbumListMode);
                 m_PermissionGroup.gameObject.SetActive(false);
                 return;
             }
 
             m_GridPage.gameObject.SetActive(false);
+            m_AlbumsPage.gameObject.SetActive(false);
             if (m_Auth == (int)PhotoAccess.NotDetermined)
                 ShowPermission("Allow photo access to put your library on the wall.\nChoose \"Allow Full Access\" to see every photo.", false, true);
             else
@@ -349,6 +450,8 @@ namespace CardboardXR.Demos.Photos
 
         void ShowPermission(string message, bool canOpenSettings, bool canTryAgain)
         {
+            m_GridPage.gameObject.SetActive(false);
+            m_AlbumsPage.gameObject.SetActive(false);
             m_PermissionGroup.gameObject.SetActive(true);
             m_PermissionMessage.text = message;
             m_OpenSettingsButton.gameObject.SetActive(canOpenSettings);
@@ -360,30 +463,74 @@ namespace CardboardXR.Demos.Photos
             if (m_Panel == null)
                 return;
 
-            var count = ItemCount;
-            if (m_Source == k_FilesSource)
-                m_Status.text = CountText(count, "file", "files");
-            else if (!PhotosNative.IsAvailable)
-                m_Status.text = "Photo library needs an iPhone";
-            else if (m_Auth == (int)PhotoAccess.NotDetermined)
-                m_Status.text = "Waiting for photo access...";
-            else if (m_Auth == (int)PhotoAccess.Denied || m_Auth == (int)PhotoAccess.Restricted)
-                m_Status.text = "Photo access is off";
-            else
-                m_Status.text = CountText(count, "photo", "photos") +
-                                (m_Auth == (int)PhotoAccess.Limited ? " - Limited access" : "");
+            var files = IsFilesMode;
+            var albumsList = IsAlbumListMode;
+            var albumCount = m_AlbumItems.Count;
 
+            if (files)
+            {
+                m_Title.text = "Files";
+                m_Status.text = CountText(m_FileItems.Count, "file", "files");
+                UpdatePhotoPageChrome(m_FileItems.Count);
+            }
+            else if (albumsList)
+            {
+                m_Title.text = "Albums";
+                if (!PhotosNative.IsAvailable)
+                    m_Status.text = "Photo library needs an iPhone";
+                else if (m_Auth == (int)PhotoAccess.NotDetermined)
+                    m_Status.text = "Waiting for photo access...";
+                else if (m_Auth == (int)PhotoAccess.Denied || m_Auth == (int)PhotoAccess.Restricted)
+                    m_Status.text = "Photo access is off";
+                else
+                    m_Status.text = CountText(albumCount, "album", "albums") +
+                                    (m_Auth == (int)PhotoAccess.Limited ? " - Limited access" : "");
+                UpdateAlbumPageChrome(albumCount);
+            }
+            else
+            {
+                var count = m_AlbumCount;
+                m_Title.text = m_Source == k_AlbumsSource && m_AlbumOpen
+                    ? (string.IsNullOrEmpty(m_SelectedAlbumTitle) ? "Album" : m_SelectedAlbumTitle)
+                    : "Photos";
+                if (!PhotosNative.IsAvailable)
+                    m_Status.text = "Photo library needs an iPhone";
+                else if (m_Auth == (int)PhotoAccess.NotDetermined)
+                    m_Status.text = "Waiting for photo access...";
+                else if (m_Auth == (int)PhotoAccess.Denied || m_Auth == (int)PhotoAccess.Restricted)
+                    m_Status.text = "Photo access is off";
+                else
+                    m_Status.text = CountText(count, "photo", "photos") +
+                                    (m_Auth == (int)PhotoAccess.Limited ? " - Limited access" : "");
+                UpdatePhotoPageChrome(count);
+            }
+
+            m_ImportButton.gameObject.SetActive(files && PhotosNative.IsAvailable);
+            m_ManageButton.gameObject.SetActive(!files && !albumsList && PhotosNative.IsAvailable &&
+                                                m_Auth == (int)PhotoAccess.Limited);
+            m_AlbumManageButton.gameObject.SetActive(albumsList && PhotosNative.IsAvailable &&
+                                                     m_Auth == (int)PhotoAccess.Limited);
+            m_BackToAlbums.gameObject.SetActive(m_Source == k_AlbumsSource && m_AlbumOpen);
+            for (var i = 0; i < m_Tabs.Length; i++)
+                m_Tabs[i].Selected = i == m_Source;
+        }
+
+        void UpdatePhotoPageChrome(int count)
+        {
             m_Page = PhotosRules.ClampPage(m_Page, count);
             var pages = PhotosRules.PageCount(count);
             m_PageLabel.text = $"{m_Page + 1} of {pages}";
             m_PreviousPage.Interactable = m_Page > 0;
             m_NextPage.Interactable = m_Page < pages - 1;
+        }
 
-            m_ImportButton.gameObject.SetActive(m_Source == k_FilesSource && PhotosNative.IsAvailable);
-            m_ManageButton.gameObject.SetActive(m_Source == k_AlbumSource && PhotosNative.IsAvailable &&
-                                                m_Auth == (int)PhotoAccess.Limited);
-            for (var i = 0; i < m_Tabs.Length; i++)
-                m_Tabs[i].Selected = i == m_Source;
+        void UpdateAlbumPageChrome(int count)
+        {
+            m_AlbumPage = PhotosRules.ClampPage(m_AlbumPage, count, k_AlbumPageSize);
+            var pages = PhotosRules.PageCount(count, k_AlbumPageSize);
+            m_AlbumPageLabel.text = $"{m_AlbumPage + 1} of {pages}";
+            m_AlbumPreviousPage.Interactable = m_AlbumPage > 0;
+            m_AlbumNextPage.Interactable = m_AlbumPage < pages - 1;
         }
 
         static string CountText(int count, string singular, string plural) =>
@@ -399,7 +546,7 @@ namespace CardboardXR.Demos.Photos
 
         void RefreshCurrent()
         {
-            if (m_Source == k_FilesSource)
+            if (IsFilesMode)
             {
                 RefreshFiles();
                 UpdateVisibility();
@@ -415,66 +562,152 @@ namespace CardboardXR.Demos.Photos
                 return;
             }
 
-            if (m_Auth != (int)PhotoAccess.Authorized && m_Auth != (int)PhotoAccess.Limited)
+            if (!CanReadPhotos)
             {
                 RequestPhotoAccess();
                 return;
             }
 
-            RefreshAlbum();
+            if (m_Source == k_AlbumsSource)
+            {
+                RefreshAlbumList();
+                if (m_AlbumOpen && !string.IsNullOrEmpty(m_SelectedAlbumId))
+                    m_AlbumCount = PhotosNative.SelectAlbum(m_SelectedAlbumId);
+                else if (!m_AlbumOpen)
+                    m_AlbumCount = 0;
+
+                UpdateVisibility();
+                if (m_AlbumOpen)
+                    PopulatePage();
+                else
+                    PopulateAlbumsPage();
+                UpdateChrome();
+                Debug.Log($"[Photos] Albums refreshed: {m_AlbumItems.Count} albums");
+                return;
+            }
+
+            m_AlbumCount = PhotosNative.Refresh();
+            UpdateVisibility();
+            PopulatePage();
+            UpdateChrome();
+            Debug.Log($"[Photos] Library has {m_AlbumCount} photos");
         }
 
-        void RefreshAlbum()
+        void RefreshAllPhotos()
         {
             if (!PhotosNative.IsAvailable)
                 return;
             m_AlbumCount = PhotosNative.Refresh();
             UpdateVisibility();
-            if (m_Source == k_AlbumSource)
+            if (m_Source == k_PhotosSource)
                 PopulatePage();
             else
                 UpdateChrome();
-            Debug.Log($"[Photos] Album has {m_AlbumCount} photos");
+            Debug.Log($"[Photos] Library has {m_AlbumCount} photos");
+        }
+
+        void RefreshAlbumList()
+        {
+            m_AlbumItems.Clear();
+            if (!PhotosNative.IsAvailable)
+                return;
+
+            var count = PhotosNative.RefreshAlbums();
+            for (var i = 0; i < count; i++)
+            {
+                var id = PhotosNative.AlbumIdentifierAt(i);
+                if (string.IsNullOrEmpty(id))
+                    continue;
+                m_AlbumItems.Add(new AlbumEntry
+                {
+                    Id = id,
+                    Title = PhotosNative.AlbumTitleAt(i),
+                    Count = PhotosNative.AlbumPhotoCountAt(i),
+                    Hidden = PhotosNative.AlbumIsHiddenAt(i),
+                    Smart = PhotosNative.AlbumIsSmartAt(i),
+                });
+            }
+            m_AlbumPage = PhotosRules.ClampPage(m_AlbumPage, m_AlbumItems.Count, k_AlbumPageSize);
+            Debug.Log($"[Photos] Album list has {m_AlbumItems.Count} albums");
         }
 
         void OnAuthorizationChanged(int status)
         {
             m_Auth = status;
-            if (PhotosNative.IsAvailable)
-                m_AlbumCount = status == (int)PhotoAccess.Authorized || status == (int)PhotoAccess.Limited
-                    ? PhotosNative.Refresh()
-                    : 0;
+            if (CanReadPhotos && m_Source != k_FilesSource)
+            {
+                if (m_Source == k_AlbumsSource)
+                {
+                    RefreshAlbumList();
+                    if (m_AlbumOpen && !string.IsNullOrEmpty(m_SelectedAlbumId))
+                        m_AlbumCount = PhotosNative.SelectAlbum(m_SelectedAlbumId);
+                    else
+                        m_AlbumCount = 0;
+                }
+                else
+                {
+                    m_AlbumCount = PhotosNative.Refresh();
+                }
+            }
+            else if (!CanReadPhotos)
+            {
+                m_AlbumCount = 0;
+            }
             Debug.Log($"[Photos] Photo access {(PhotoAccess)status}; {m_AlbumCount} photos");
 
-            if (m_Source == k_AlbumSource)
-            {
-                UpdateVisibility();
-                PopulatePage();
-            }
+            UpdateVisibility();
+            if (IsAlbumListMode)
+                PopulateAlbumsPage();
             else
-            {
-                UpdateVisibility();
-                UpdateChrome();
-            }
+                PopulatePage();
+            UpdateChrome();
         }
 
         void OnSourcePicked(int index)
         {
-            if (index == m_Source || m_FullOpen)
+            if (m_FullOpen)
                 return;
+            if (index == m_Source)
+            {
+                if (m_Source == k_AlbumsSource && m_AlbumOpen)
+                    BackToAlbums();
+                return;
+            }
+
             m_Source = index;
+            m_AlbumOpen = false;
             m_Page = 0;
             if (m_Source == k_FilesSource)
                 RefreshFiles();
-            else if (PhotosNative.IsAvailable &&
-                     (m_Auth == (int)PhotoAccess.Authorized || m_Auth == (int)PhotoAccess.Limited))
-                m_AlbumCount = PhotosNative.Refresh();
+            else if (CanReadPhotos)
+            {
+                if (m_Source == k_AlbumsSource)
+                    RefreshAlbumList();
+                else
+                    m_AlbumCount = PhotosNative.Refresh();
+            }
             UpdateVisibility();
-            PopulatePage();
+            if (m_Source == k_AlbumsSource)
+                PopulateAlbumsPage();
+            else
+                PopulatePage();
+            UpdateChrome();
             Debug.Log($"[Photos] Source: {SourceName}");
         }
 
-        string SourceName => m_Source == k_AlbumSource ? "Album" : "Files";
+        string SourceName
+        {
+            get
+            {
+                if (m_Source == k_FilesSource)
+                    return "Files";
+                if (m_Source == k_AlbumsSource)
+                    return m_AlbumOpen
+                        ? (string.IsNullOrEmpty(m_SelectedAlbumTitle) ? "Album" : m_SelectedAlbumTitle)
+                        : "Albums";
+                return "Photos";
+            }
+        }
 
         void RefreshFiles()
         {
@@ -509,13 +742,16 @@ namespace CardboardXR.Demos.Photos
             if (m_FullOpen)
                 return;
 
-            var count = ItemCount;
+            if (IsAlbumListMode)
+            {
+                UpdateChrome();
+                return;
+            }
+
+            var count = PhotoCount;
             m_Page = PhotosRules.ClampPage(m_Page, count);
 
-            var albumLocked = m_Source == k_AlbumSource &&
-                              (!PhotosNative.IsAvailable ||
-                               (m_Auth != (int)PhotoAccess.Authorized && m_Auth != (int)PhotoAccess.Limited));
-            if (albumLocked)
+            if (IsNativePhotoMode && !CanReadPhotos)
             {
                 UpdateChrome();
                 return;
@@ -524,9 +760,15 @@ namespace CardboardXR.Demos.Photos
             m_EmptyMessage.gameObject.SetActive(count == 0);
             if (count == 0)
             {
-                m_EmptyMessage.text = m_Source == k_FilesSource
-                    ? "No pictures yet.\nPinch Import to bring them in from the Files app."
-                    : "No photos in your library yet.";
+                if (IsFilesMode)
+                    m_EmptyMessage.text = "No pictures yet.\nPinch Import to bring them in from the Files app.";
+                else if (m_Source == k_AlbumsSource && m_AlbumOpen && m_SelectedAlbumHidden)
+                    m_EmptyMessage.text =
+                        "No hidden photos are visible.\nIf you use the Hidden album, turn off Use Face ID for Photos in Settings and allow full photo access, then tap Refresh.";
+                else if (m_Source == k_AlbumsSource && m_AlbumOpen)
+                    m_EmptyMessage.text = "No photos in this album.";
+                else
+                    m_EmptyMessage.text = "No photos in your library yet.";
             }
 
             var start = PhotosRules.PageStart(m_Page);
@@ -541,7 +783,7 @@ namespace CardboardXR.Demos.Photos
                     continue;
                 }
 
-                var id = m_Source == k_AlbumSource ? PhotosNative.AssetIdentifier(index) : m_FileItems[index];
+                var id = IsFilesMode ? m_FileItems[index] : PhotosNative.AssetIdentifier(index);
                 if (string.IsNullOrEmpty(id))
                 {
                     tile.Root.gameObject.SetActive(false);
@@ -550,11 +792,11 @@ namespace CardboardXR.Demos.Photos
 
                 tile.Root.gameObject.SetActive(true);
                 m_PageIds[slot] = id;
-                if (m_Source == k_AlbumSource)
+                if (IsNativePhotoMode)
                     PhotosNative.RequestThumbnail(id, k_ThumbnailPixels, BridgeName);
             }
 
-            if (m_Source == k_FilesSource)
+            if (IsFilesMode)
                 StartCoroutine(LoadFileThumbnails(m_PageGeneration));
 
             UpdateChrome();
@@ -603,9 +845,95 @@ namespace CardboardXR.Demos.Photos
         {
             if (m_FullOpen)
                 return;
-            m_Page = PhotosRules.ClampPage(m_Page + step, ItemCount);
+            m_Page = PhotosRules.ClampPage(m_Page + step, PhotoCount);
             PopulatePage();
-            Debug.Log($"[Photos] Page {m_Page + 1} of {PhotosRules.PageCount(ItemCount)} in {SourceName}");
+            Debug.Log($"[Photos] Page {m_Page + 1} of {PhotosRules.PageCount(PhotoCount)} in {SourceName}");
+        }
+
+        void AlbumPage(int step)
+        {
+            if (m_FullOpen)
+                return;
+            m_AlbumPage = PhotosRules.ClampPage(m_AlbumPage + step, m_AlbumItems.Count, k_AlbumPageSize);
+            PopulateAlbumsPage();
+            Debug.Log($"[Photos] Album page {m_AlbumPage + 1} of {PhotosRules.PageCount(m_AlbumItems.Count, k_AlbumPageSize)}");
+        }
+
+        void PopulateAlbumsPage()
+        {
+            if (m_Panel == null || m_FullOpen)
+                return;
+            if (!IsAlbumListMode)
+            {
+                UpdateChrome();
+                return;
+            }
+            if (!CanReadPhotos)
+            {
+                UpdateChrome();
+                return;
+            }
+
+            var count = m_AlbumItems.Count;
+            m_AlbumPage = PhotosRules.ClampPage(m_AlbumPage, count, k_AlbumPageSize);
+            m_AlbumEmptyMessage.gameObject.SetActive(count == 0);
+            if (count == 0)
+                m_AlbumEmptyMessage.text = "No albums with photos yet.";
+
+            var start = PhotosRules.PageStart(m_AlbumPage, k_AlbumPageSize);
+            var end = PhotosRules.PageEnd(m_AlbumPage, count, k_AlbumPageSize);
+            for (var slot = 0; slot < k_AlbumPageSize; slot++)
+            {
+                var row = m_AlbumRows[slot];
+                var index = start + slot;
+                if (index >= end)
+                {
+                    row.Item.gameObject.SetActive(false);
+                    continue;
+                }
+
+                var entry = m_AlbumItems[index];
+                row.Item.gameObject.SetActive(true);
+                row.Item.Label.text = string.IsNullOrEmpty(entry.Title) ? "Album" : entry.Title;
+                row.Supporting.text = CountText(entry.Count, "photo", "photos");
+                if (row.Icon != null)
+                    row.Icon.text = M3Icons.Glyph(entry.Smart ? "photo_album" : "folder_open");
+            }
+
+            UpdateChrome();
+        }
+
+        void OnAlbumClicked(int slot)
+        {
+            if (m_FullOpen || !IsAlbumListMode)
+                return;
+            var index = m_AlbumPage * k_AlbumPageSize + slot;
+            if (index < 0 || index >= m_AlbumItems.Count)
+                return;
+            var entry = m_AlbumItems[index];
+
+            m_AlbumOpen = true;
+            m_SelectedAlbumId = entry.Id;
+            m_SelectedAlbumTitle = entry.Title;
+            m_SelectedAlbumHidden = entry.Hidden;
+            m_Page = 0;
+            m_AlbumCount = CanReadPhotos ? PhotosNative.SelectAlbum(entry.Id) : 0;
+            UpdateVisibility();
+            PopulatePage();
+            UpdateChrome();
+            Debug.Log($"[Photos] Album {entry.Title}: {m_AlbumCount} photos");
+        }
+
+        void BackToAlbums()
+        {
+            if (!m_AlbumOpen)
+                return;
+            m_AlbumOpen = false;
+            m_AlbumCount = 0;
+            UpdateVisibility();
+            PopulateAlbumsPage();
+            UpdateChrome();
+            Debug.Log("[Photos] Back to the album list");
         }
 
         void OnTileClicked(int slot)
@@ -613,14 +941,14 @@ namespace CardboardXR.Demos.Photos
             if (m_FullOpen)
                 return;
             var index = m_Page * k_PageSize + slot;
-            if (index < 0 || index >= ItemCount)
+            if (index < 0 || index >= PhotoCount)
                 return;
             OpenFull(index);
         }
 
         void OpenFull(int index)
         {
-            var count = ItemCount;
+            var count = PhotoCount;
             index = PhotosRules.ClampIndex(index, count);
             if (index < 0)
                 return;
@@ -637,7 +965,7 @@ namespace CardboardXR.Demos.Photos
             m_FullStatus.text = "Loading photo...";
             m_FullStatus.gameObject.SetActive(true);
 
-            if (m_Source == k_FilesSource)
+            if (IsFilesMode)
             {
                 var path = m_FileItems[index];
                 var texture = LoadTexture(path);
@@ -669,7 +997,7 @@ namespace CardboardXR.Demos.Photos
 
         void StepFull(int step)
         {
-            var count = ItemCount;
+            var count = PhotoCount;
             if (count <= 0 || m_CurrentIndex < 0)
                 return;
             var index = (m_CurrentIndex + step + count) % count;
@@ -719,6 +1047,7 @@ namespace CardboardXR.Demos.Photos
             if (result.imported <= 0)
                 return;
             m_Source = k_FilesSource;
+            m_AlbumOpen = false;
             m_Page = 0;
             RefreshFiles();
             UpdateVisibility();
@@ -727,7 +1056,7 @@ namespace CardboardXR.Demos.Photos
 
         void OnThumbnailReady(NativePhotoResult result)
         {
-            if (result == null || m_Panel == null || m_Source != k_AlbumSource)
+            if (result == null || m_Panel == null || !IsNativePhotoMode)
                 return;
             var slot = FindSlot(result.id);
             if (slot < 0 || m_ThumbTextures.ContainsKey(result.id))
@@ -746,7 +1075,7 @@ namespace CardboardXR.Demos.Photos
 
         void OnImageReady(NativePhotoResult result)
         {
-            if (result == null || !m_FullOpen || m_Source != k_AlbumSource || result.id != m_FullId)
+            if (result == null || !m_FullOpen || !IsNativePhotoMode || result.id != m_FullId)
                 return;
             if (!string.IsNullOrEmpty(result.error) || string.IsNullOrEmpty(result.path))
             {

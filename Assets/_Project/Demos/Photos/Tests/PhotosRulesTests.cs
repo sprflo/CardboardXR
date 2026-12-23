@@ -15,6 +15,14 @@ namespace CardboardXR.Demos.Photos.Tests
             Assert.AreEqual(pages, PhotosRules.PageCount(count));
         }
 
+        [TestCase(0, 1)]
+        [TestCase(5, 1)]
+        [TestCase(6, 2)]
+        public void AlbumsAreCutIntoPagesOfFive(int count, int pages)
+        {
+            Assert.AreEqual(pages, PhotosRules.PageCount(count, PhotosRules.k_AlbumPageSize));
+        }
+
         [TestCase(-5, 0, 0)]
         [TestCase(0, 0, 0)]
         [TestCase(4, 25, 2)]

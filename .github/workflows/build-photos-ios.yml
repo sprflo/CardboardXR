@@ -78,7 +78,7 @@ jobs:
       - name: Unity export to Xcode project
         env:
           CARDBOARDXR_BUNDLE_ID: com.example.cardboardxr
-          CARDBOARDXR_VERSION: 0.2.0
+          CARDBOARDXR_VERSION: 0.3.0
         run: |
           "$UNITY_EDITOR_PATH" -batchmode -quit -nographics \
             -projectPath "$GITHUB_WORKSPACE" -buildTarget iOS \

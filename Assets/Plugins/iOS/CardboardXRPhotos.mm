@@ -19,8 +19,11 @@
 extern "C" void UnitySendMessage(const char *objectName, const char *methodName, const char *message);
 
 static NSMutableArray *sIdentifiers = nil;
+static NSMutableArray *sAlbums = nil;
 static NSString *sCurrentIdentifier = nil;
+static NSString *sCurrentAlbumString = nil;
 static NSString *sPickerCallback = nil;
+static NSString *const CRHiddenAlbumIdentifier = @"__cardboardxr_hidden_album__";
 
 @class CardboardXRPhotoPickerDelegate;
 
@@ -104,6 +107,65 @@ static NSString *CRCachePath(NSString *identifier, int maxDimension, BOOL thumbn
     NSString *key = CRFileKey(identifier);
     NSString *name = [NSString stringWithFormat:@"%@_%@_%d.jpg", thumbnail ? @"thumb" : @"full", key, maxDimension];
     return [CRCacheDirectory() stringByAppendingPathComponent:name];
+}
+
+static BOOL CRCanReadPhotoLibrary(void)
+{
+    PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
+    return status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited;
+}
+
+static PHFetchOptions *CRImageFetchOptions(BOOL includeHidden)
+{
+    PHFetchOptions *options = [[PHFetchOptions alloc] init];
+    options.sortDescriptors = @[[NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:NO]];
+    options.predicate = [NSPredicate predicateWithFormat:@"mediaType == %d", (int)PHAssetMediaTypeImage];
+    options.includeHiddenAssets = includeHidden;
+    return options;
+}
+
+static BOOL CRIsHiddenAlbum(PHAssetCollection *collection)
+{
+    return collection != nil &&
+           collection.assetCollectionSubtype == PHAssetCollectionSubtypeSmartAlbumAllHidden;
+}
+
+// iOS can return the Hidden smart album empty while its Face ID/Touch ID lock is on, even when
+// includeHiddenAssets is YES. The album still exists, so we keep a row for it and let the UI
+// explain the lock; this lookup is also used by the synthetic row when the collection is absent.
+static PHAssetCollection *CRFindHiddenAlbum(void)
+{
+    return [PHAssetCollection fetchAssetCollectionsWithType:PHAssetCollectionTypeSmartAlbum
+                                                    subtype:PHAssetCollectionSubtypeSmartAlbumAllHidden
+                                                    options:nil].firstObject;
+}
+
+static NSInteger CRImageCountInCollection(PHAssetCollection *collection, BOOL includeHidden)
+{
+    if (collection == nil)
+        return 0;
+    PHFetchResult<PHAsset *> *assets = [PHAsset fetchAssetsInAssetCollection:collection
+                                                                    options:CRImageFetchOptions(includeHidden)];
+    return (NSInteger)assets.count;
+}
+
+static NSDictionary *CRAlbumEntry(NSString *identifier, NSString *title, NSInteger count,
+                                  BOOL hidden, BOOL smart)
+{
+    return @{
+        @"id": identifier != nil ? identifier : @"",
+        @"title": title.length > 0 ? title : @"Album",
+        @"count": @(count),
+        @"hidden": @(hidden),
+        @"smart": @(smart),
+    };
+}
+
+static NSDictionary *CRAlbumAt(int index)
+{
+    if (sAlbums == nil || index < 0 || index >= (int)sAlbums.count)
+        return nil;
+    return sAlbums[index];
 }
 
 // The image with its orientation baked in (UIImage's drawInRect applies it), scaled down to fit
@@ -342,17 +404,157 @@ extern "C" void CardboardXRPhotos_RequestAuthorization(const char *callbackObjec
 
 extern "C" int CardboardXRPhotos_Refresh()
 {
-    PHAuthorizationStatus status = [PHPhotoLibrary authorizationStatusForAccessLevel:PHAccessLevelReadWrite];
-    if (status != PHAuthorizationStatusAuthorized && status != PHAuthorizationStatusLimited)
+    if (!CRCanReadPhotoLibrary())
     {
         sIdentifiers = [[NSMutableArray alloc] init];
         return 0;
     }
 
-    PHFetchOptions *options = [[PHFetchOptions alloc] init];
-    options.sortDescriptors = @[[NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:NO]];
-    options.predicate = [NSPredicate predicateWithFormat:@"mediaType == %d", (int)PHAssetMediaTypeImage];
-    PHFetchResult<PHAsset *> *assets = [PHAsset fetchAssetsWithOptions:options];
+    PHFetchResult<PHAsset *> *assets = [PHAsset fetchAssetsWithOptions:CRImageFetchOptions(NO)];
+    NSMutableArray *identifiers = [[NSMutableArray alloc] init];
+    for (PHAsset *asset in assets)
+        [identifiers addObject:asset.localIdentifier];
+    sIdentifiers = identifiers;
+    return (int)identifiers.count;
+}
+
+// The Albums tab: the Hidden smart album (always present, so its lock state can be explained),
+// the other smart albums that contain pictures, and the user, synced, and shared albums.
+extern "C" int CardboardXRPhotos_RefreshAlbums()
+{
+    if (!CRCanReadPhotoLibrary())
+    {
+        sAlbums = [[NSMutableArray alloc] init];
+        return 0;
+    }
+
+    NSMutableArray *entries = [[NSMutableArray alloc] init];
+
+    // Hidden is listed even while iOS withholds its contents. On iOS 16+ the system can return
+    // the Hidden smart album empty until the user turns off the Photos Face ID lock.
+    PHAssetCollection *hiddenAlbum = CRFindHiddenAlbum();
+    NSString *hiddenTitle = hiddenAlbum.localizedTitle;
+    if (hiddenTitle.length == 0)
+        hiddenTitle = @"Hidden";
+    NSInteger hiddenCount = CRImageCountInCollection(hiddenAlbum, YES);
+    NSString *hiddenIdentifier = hiddenAlbum != nil ? hiddenAlbum.localIdentifier : CRHiddenAlbumIdentifier;
+    [entries addObject:CRAlbumEntry(hiddenIdentifier, hiddenTitle, hiddenCount, YES, YES)];
+
+    // Smart albums. All Photos/Recents is the Library tab and is not repeated here; Hidden was
+    // added above, so it is skipped in this pass.
+    PHFetchResult<PHAssetCollection *> *smart = [PHAssetCollection
+        fetchAssetCollectionsWithType:PHAssetCollectionTypeSmartAlbum
+                              subtype:PHAssetCollectionSubtypeAny
+                              options:nil];
+    for (PHAssetCollection *collection in smart)
+    {
+        if (collection.assetCollectionSubtype == PHAssetCollectionSubtypeSmartAlbumUserLibrary)
+            continue;
+        if (CRIsHiddenAlbum(collection))
+            continue;
+        NSInteger count = CRImageCountInCollection(collection, NO);
+        if (count <= 0)
+            continue;
+        [entries addObject:CRAlbumEntry(collection.localIdentifier, collection.localizedTitle, count, NO, YES)];
+    }
+
+    // Ordinary albums, which also cover synced and shared albums the library reports. Albums with
+    // no still pictures are left out; the wall cannot show videos.
+    PHFetchResult<PHAssetCollection *> *albums = [PHAssetCollection
+        fetchAssetCollectionsWithType:PHAssetCollectionTypeAlbum
+                              subtype:PHAssetCollectionSubtypeAny
+                              options:nil];
+    for (PHAssetCollection *collection in albums)
+    {
+        NSInteger count = CRImageCountInCollection(collection, NO);
+        if (count <= 0)
+            continue;
+        [entries addObject:CRAlbumEntry(collection.localIdentifier, collection.localizedTitle, count, NO, NO)];
+    }
+
+    [entries sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        BOOL hiddenA = [a[@"hidden"] boolValue];
+        BOOL hiddenB = [b[@"hidden"] boolValue];
+        if (hiddenA != hiddenB)
+            return hiddenA ? NSOrderedAscending : NSOrderedDescending;
+        BOOL smartA = [a[@"smart"] boolValue];
+        BOOL smartB = [b[@"smart"] boolValue];
+        if (smartA != smartB)
+            return smartA ? NSOrderedAscending : NSOrderedDescending;
+        return [a[@"title"] localizedCaseInsensitiveCompare:b[@"title"]];
+    }];
+
+    sAlbums = entries;
+    return (int)entries.count;
+}
+
+extern "C" const char *CardboardXRPhotos_AlbumIdentifierAt(int index)
+{
+    NSDictionary *album = CRAlbumAt(index);
+    if (album == nil)
+        return NULL;
+    sCurrentAlbumString = [album[@"id"] copy];
+    return sCurrentAlbumString.UTF8String;
+}
+
+extern "C" const char *CardboardXRPhotos_AlbumTitleAt(int index)
+{
+    NSDictionary *album = CRAlbumAt(index);
+    if (album == nil)
+        return NULL;
+    sCurrentAlbumString = [album[@"title"] copy];
+    return sCurrentAlbumString.UTF8String;
+}
+
+extern "C" int CardboardXRPhotos_AlbumPhotoCountAt(int index)
+{
+    NSDictionary *album = CRAlbumAt(index);
+    return album != nil ? [album[@"count"] intValue] : 0;
+}
+
+extern "C" int CardboardXRPhotos_AlbumIsHiddenAt(int index)
+{
+    NSDictionary *album = CRAlbumAt(index);
+    return album != nil && [album[@"hidden"] boolValue] ? 1 : 0;
+}
+
+extern "C" int CardboardXRPhotos_AlbumIsSmartAt(int index)
+{
+    NSDictionary *album = CRAlbumAt(index);
+    return album != nil && [album[@"smart"] boolValue] ? 1 : 0;
+}
+
+// Replace the photo list with the pictures of one album. Hidden is fetched with
+// includeHiddenAssets; iOS still withholds it while the Hidden album lock is on.
+extern "C" int CardboardXRPhotos_SelectAlbum(const char *identifier)
+{
+    if (!CRCanReadPhotoLibrary())
+    {
+        sIdentifiers = [[NSMutableArray alloc] init];
+        return 0;
+    }
+
+    NSString *albumIdentifier = CRString(identifier);
+    PHAssetCollection *collection = nil;
+    if ([albumIdentifier isEqualToString:CRHiddenAlbumIdentifier])
+    {
+        collection = CRFindHiddenAlbum();
+    }
+    else if (albumIdentifier.length > 0)
+    {
+        collection = [PHAssetCollection
+            fetchAssetCollectionsWithLocalIdentifiers:@[albumIdentifier]
+                                             options:nil].firstObject;
+    }
+    if (collection == nil)
+    {
+        sIdentifiers = [[NSMutableArray alloc] init];
+        return 0;
+    }
+
+    BOOL includeHidden = CRIsHiddenAlbum(collection);
+    PHFetchResult<PHAsset *> *assets = [PHAsset fetchAssetsInAssetCollection:collection
+                                                                   options:CRImageFetchOptions(includeHidden)];
     NSMutableArray *identifiers = [[NSMutableArray alloc] init];
     for (PHAsset *asset in assets)
         [identifiers addObject:asset.localIdentifier];

@@ -8,6 +8,8 @@ namespace CardboardXR.Demos.Photos
     public static class PhotosRules
     {
         public const int k_PageSize = 12;
+        // The Albums tab uses a vertical list; the same paging rules apply with a smaller page.
+        public const int k_AlbumPageSize = 5;
         public const int k_ThumbnailPixels = 512;
         public const int k_FullImagePixels = 2048;
         // Under Application.persistentDataPath; the native importer writes pictures here too.
