@@ -8,6 +8,11 @@ name: Build Photos iOS
 
 on:
   workflow_dispatch:
+  # workflow_dispatch returned HTTP 422 "Actions has been disabled for this repository" even
+  # though the Actions permissions API reports it enabled. A push event is also used so a
+  # commit can still start the build while that GitHub-side state is investigated.
+  push:
+    branches: [ios-photos]
 
 jobs:
   build:
