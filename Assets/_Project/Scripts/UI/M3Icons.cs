@@ -54,6 +54,7 @@ namespace CardboardXR.UI
             ["apps"] = 0xe5c3,
             ["bolt"] = 0xea0b,
             ["photo"] = 0xe410,
+            ["computer"] = 0xe30a,
             ["photo_album"] = 0xe411,
             ["folder_open"] = 0xe2c8,
             ["add_photo_alternate"] = 0xe43e,

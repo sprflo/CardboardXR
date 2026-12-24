@@ -11,10 +11,9 @@ on:
 
 jobs:
   build:
-    # macOS 15 x64 is the configuration that already produced a successful Photos build here.
-    # macos-26-intel acquired a runner immediately but its Unity export stalled for over two hours
-    # and hit the job's absolute 2h30m limit.
-    runs-on: macos-15-intel
+    # macOS 15 arm64 still has Xcode 16.4 as its default (macos-26 images only have Xcode 26,
+    # where Unity's export stalled). The arm64 pool has been more reliable than the Intel one.
+    runs-on: macos-15
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +77,7 @@ jobs:
         timeout-minutes: 75
         env:
           CARDBOARDXR_BUNDLE_ID: com.example.cardboardxr
-          CARDBOARDXR_VERSION: 0.3.0
+          CARDBOARDXR_VERSION: 0.4.0
         run: |
           "$UNITY_EDITOR_PATH" -batchmode -quit -nographics \
             -projectPath "$GITHUB_WORKSPACE" -buildTarget iOS \
@@ -94,6 +93,9 @@ jobs:
           test -f Assets/_Project/Demos/Photos/Photos.unity
           grep -q "photos" Assets/_Project/Demos/DemoCatalog.asset
           /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryUsageDescription" Builds/iOS/Info.plist
+          test -f Assets/_Project/Demos/Screen/Screen.unity
+          grep -q "screen" Assets/_Project/Demos/DemoCatalog.asset
+          /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" Builds/iOS/Info.plist
           count=$(grep -c "libUnityARKit" Builds/iOS/Unity-iPhone.xcodeproj/project.pbxproj || true)
           echo "libUnityARKit references: $count"
           test "$count" -gt 0
